@@ -30,8 +30,12 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
+      # Short commit SHA as the tag: readable. The digest is what pins the image.
+      - name: Set image tag
+        run: echo "TAG=sha-${SHA::7}" >> "$GITHUB_ENV"
+
       - name: Build image
-        run: docker build -t "${IMAGE}:sha-${SHA}" app
+        run: docker build -t "${IMAGE}:${TAG}" app
 
       # ---- Trivy: scan the image before it is pushed ----
       - name: Trivy scan (fail on fixable HIGH/CRITICAL)
@@ -39,7 +43,7 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             "${TRIVY_IMAGE}" image \
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            "${IMAGE}:sha-${SHA}"
+            "${IMAGE}:${TAG}"
 
       - name: Log in to GHCR
         env:
@@ -50,14 +54,14 @@ jobs:
       # The summary shows the exact line to paste into an overlay to deploy this image
       - name: Push image
         run: |
-          docker push "${IMAGE}:sha-${SHA}"
-          REPO_DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:sha-${SHA}")
+          docker push "${IMAGE}:${TAG}"
+          REPO_DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${TAG}")
           {
             echo "Pushed: \`${REPO_DIGEST}\`"
             echo
             echo "To deploy, put these lines in \`kustomize/overlays/<env>/kustomization.yaml\`:"
             echo '```'
-            echo "    newTag: sha-${SHA}"
+            echo "    newTag: ${TAG}"
             echo "    digest: ${REPO_DIGEST#*@}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
