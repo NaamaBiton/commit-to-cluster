@@ -12,5 +12,5 @@ replicas:
 images:
   - name: commit-to-cluster
     newName: ghcr.io/naamabiton/commit-to-cluster
-    newTag: sha-9a65178d199da0fc8896202f3daf0cf89689ba2d
-    digest: sha256:74dc8210e3fc241e3424f4d25738f2d0db32725e59c4310f484031dd96faaaa7
+    newTag: sha-7b5226d
+    digest: sha256:5c490ea7968fc0fc090535025cb459d33028efdb300666ab27f8551e9eb95bf3
