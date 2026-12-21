@@ -11,7 +11,7 @@ spec:
   source:
     repoURL: https://github.com/NaamaBiton/commit-to-cluster.git
     targetRevision: main
-    path: kustomize/overlays/dev
+    path: kustomize/environments/dev
 
   destination:
     server: https://kubernetes.default.svc

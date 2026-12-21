@@ -1,0 +1,38 @@
+name: promote to prod
+
+# Started by hand from the Actions tab ("Run workflow").
+# Copies the exact image running in dev (tag + digest) to prod. Nothing is rebuilt.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    # The "production" environment has a required reviewer:
+    # the job waits here until someone approves the promotion.
+    environment: production
+    concurrency: gitops-write         # never two writers to main at once
+    permissions:
+      contents: write                 # short-lived GITHUB_TOKEN, only for this job
+    env:
+      DEV: kustomize/environments/dev/kustomization.yaml
+      PROD: kustomize/environments/prod/kustomization.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Copy dev's image to prod
+        run: |
+          TAG=$(sed -nE 's/^    newTag: (.*)/\1/p' "$DEV")
+          DIGEST=$(sed -nE 's/^    digest: (.*)/\1/p' "$DEV")
+          sed -i -E "s|^(    newTag: ).*|\1${TAG}|; s|^(    digest: ).*|\1${DIGEST}|" "$PROD"
+          git diff --quiet && { echo "prod already runs ${TAG}"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "prod: promote ${TAG}"
+          git push origin HEAD:main
+          echo "Promoted \`${TAG}\` (\`${DIGEST}\`) to prod" >> "$GITHUB_STEP_SUMMARY"

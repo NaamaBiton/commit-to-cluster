@@ -1,0 +1,16 @@
+namespace: prod
+
+resources:
+  - ../../base
+
+replicas:
+  - name: commit-to-cluster
+    count: 2
+
+# Updated only by the "promote to prod" workflow (approval required): copies dev's image.
+# newTag = which commit (readable), digest = what actually runs (immutable).
+images:
+  - name: commit-to-cluster
+    newName: ghcr.io/naamabiton/commit-to-cluster
+    newTag: sha-9a65178d199da0fc8896202f3daf0cf89689ba2d
+    digest: sha256:74dc8210e3fc241e3424f4d25738f2d0db32725e59c4310f484031dd96faaaa7

@@ -3,18 +3,15 @@
 How a developer's commit becomes a running container in production, and why each step can be trusted.
 
 ```
- developer ──PR──▶ GitHub ──▶ CI (ci.yml)          ──▶ build (build-and-push.yml) ──▶ GHCR
-                              gitleaks                  docker build                   image@sha256
-                              pytest                    trivy scan (gate)
-                              pip-audit                 push
-                                                                                         │
-                                                       digest written to Git             │
-                                                                                         ▼
-                                     kustomize/overlays/dev  ──PR + review──▶  kustomize/overlays/prod
-                                               │                                         │
-                                               ▼                                         ▼
-                                     Argo CD ─▶ namespace dev                  Argo CD ─▶ namespace prod
-                                                       (kind cluster, auto-sync + self-heal)
+ push ─▶ CI (ci.yml) ─▶ build (build-and-push.yml) ─▶ GHCR  image:sha-<commit>@sha256:<digest>
+         gitleaks        docker build                       │
+         pytest          Trivy scan (gate)                  │ deploy-dev job (automatic)
+         pip-audit       push                               ▼
+                                          kustomize/environments/dev ──▶ Argo CD ──▶ namespace dev
+                                                            │
+                                    "promote to prod" workflow + ⏸ approval (same digest)
+                                                            ▼
+                                          kustomize/environments/prod ─▶ Argo CD ──▶ namespace prod
 ```
 
 ## Repository layout
@@ -23,11 +20,12 @@ How a developer's commit becomes a running container in production, and why each
 |---|---|
 | `app/` | FastAPI app (`/`, `/health`), tests, Dockerfile |
 | `.github/workflows/ci.yml` | Checks on every PR and push: secret scan, tests, dependency audit |
-| `.github/workflows/build-and-push.yml` | Runs only after CI passes on `main`: builds, scans, pushes the image |
+| `.github/workflows/build-and-push.yml` | Runs only after CI passes on `main`: builds, scans, pushes the image, deploys it to dev |
+| `.github/workflows/promote.yml` | Started by hand, needs approval: promotes dev's image to prod |
 | `infrastructure/bootstrap/` | Creates the kind cluster and installs Argo CD (the only manual `kubectl apply`) |
 | `infrastructure/argocd/` | Root app (app-of-apps), the AppProject and the dev/prod Applications |
 | `kustomize/base/` | Plain Kubernetes manifests shared by both environments |
-| `kustomize/overlays/{dev,prod}/` | Per-environment differences: namespace, replicas, image digest |
+| `kustomize/environments/{dev,prod}/` | Per-environment differences: namespace, replicas, image tag + digest |
 
 ## Running it
 
@@ -55,30 +53,29 @@ kubectl -n dev port-forward svc/commit-to-cluster 8000:80     # curl localhost:8
 To see exactly what Argo CD applies to an environment:
 
 ```bash
-kubectl kustomize kustomize/overlays/prod
+kubectl kustomize kustomize/environments/prod
 ```
 
 ## How a change moves from dev to prod
 
-1. A developer opens a PR. `ci.yml` runs gitleaks, pytest and pip-audit. All must pass.
-2. The PR is merged to `main`. If it touches `app/` or the workflows, CI runs again, and only if it succeeds does `build-and-push.yml` build the image, scan it with Trivy and push it to GHCR as `sha-<commit>`.
-3. **Deploy to dev:** the build's summary page shows the tag and digest. Put both in `kustomize/overlays/dev/kustomization.yaml` and push:
+1. A developer pushes (or merges a PR) to `main`. `ci.yml` runs gitleaks, pytest and pip-audit. All must pass.
+2. Only if CI succeeds, `build-and-push.yml` builds the image, scans it with Trivy and pushes it to GHCR as `sha-<short commit>`.
+3. **Dev, automatic:** the `deploy-dev` job writes the new tag and digest to `kustomize/environments/dev/kustomization.yaml` and commits `dev: deploy sha-<commit>` to `main`. Argo CD deploys it.
+4. **Prod, with approval:** once dev looks good, run **Actions → "promote to prod" → Run workflow**. The job waits for approval on the `production` GitHub Environment. After **Approve**, it copies dev's exact tag and digest into `kustomize/environments/prod/kustomization.yaml` and commits `prod: promote sha-<commit>`. Argo CD deploys it.
 
-   ```yaml
-       newTag: sha-<commit>        # which commit (readable)
-       digest: sha256:<digest>     # what actually runs (immutable)
-   ```
+```yaml
+    newTag: sha-<commit>        # which commit (readable)
+    digest: sha256:<digest>     # what actually runs (immutable)
+```
 
-   The image becomes `…:sha-<commit>@sha256:<digest>`. When both are present, the digest decides what is pulled, so re-pointing the tag in the registry can't change what runs.
+The image becomes `…:sha-<commit>@sha256:<digest>`. When both are present, the digest decides what is pulled, so re-pointing the tag in the registry can't change what runs.
 
-   Once it's on `main`, Argo CD syncs dev.
-4. **Promote to prod:** once it's verified in dev, copy **the same two lines** into `kustomize/overlays/prod/kustomization.yaml`. Once it's on `main`, Argo CD syncs prod.
+The artifact tested in dev is byte-for-byte the one that runs in prod: it is never rebuilt, only the pointer in Git moves. Git history (`git log -- kustomize/environments/`) is the audit log of what ran where, and the environment's deployment history shows who approved each promotion.
 
-Every environment change is a small commit made by a person. There is no bot with write access to the repo. Once `main` is protected (see below), these commits go through PRs like any other change.
-
-Manifest-only commits (digest bumps, promotions, rollbacks) don't rebuild the image: CI's `push` trigger has a `paths:` filter for `app/**` and the workflows.
-
-The artifact tested in dev is byte-for-byte the one that runs in prod: it is never rebuilt, and the digest can't be moved the way a tag can. A promotion is a small, reviewable Git diff, so Git history is the audit log of what ran where and who approved it.
+Details:
+- Both writers use the built-in `GITHUB_TOKEN` (`contents: write` only in those two jobs, expires when the job ends). No stored keys.
+- Commits made with `GITHUB_TOKEN` don't trigger workflows, so a deploy commit never causes a rebuild. CI's `push` trigger is also limited to `app/**` and the workflows.
+- Both jobs share a `concurrency` group, so they never write to `main` at the same time.
 
 ## Operating it
 
@@ -89,15 +86,14 @@ kubectl -n prod scale deploy/commit-to-cluster --replicas=5
 kubectl -n prod get deploy commit-to-cluster -w      # goes back to 2 within seconds
 ```
 
-`prune: true` also deletes resources that are removed from Git. The only way to change production is a reviewed commit.
+`prune: true` also deletes resources that are removed from Git. The only way to change production is a commit to Git.
 
-**Rolling back a bad release.** Revert the promotion commit. `main` only accepts PRs, so the revert is a PR too:
+**Rolling back a bad release.** Revert the promotion commit:
 
 ```bash
-git switch -c rollback origin/main
-git revert <promotion-commit>
-git push -u origin rollback
-gh pr create --fill        # CI runs, merge → Argo CD redeploys the previous digest
+git pull
+git revert <prod: promote … commit>
+git push
 ```
 
 Argo CD redeploys the previous digest. Helm-style or `kubectl rollout undo` rollbacks would be overwritten by self-heal. Git is the single source of truth, so the rollback goes through Git and is recorded like any other change.
@@ -128,13 +124,11 @@ Argo CD redeploys the previous digest. Helm-style or `kubectl rollout undo` roll
 GHCR, written only by the build workflow's short-lived `GITHUB_TOKEN`. No long-lived registry credentials exist anywhere.
 
 ### GitOps repository
-The repo is the control plane, so `main` should be protected by a ruleset (next step; today I push directly):
+The repo is the control plane.
 
-- Changes only through PRs, and the CI checks (`secret-scan`, `test`) must pass. No force-push, no deletion.
-- Nobody bypasses it, and CI has no write access to the repo.
-- Required approvals 0 only because I'm the sole developer and GitHub doesn't let you approve your own PR. In a team: 1+ approvals and a `CODEOWNERS` entry for `kustomize/overlays/prod/`.
-
-This makes "who can deploy to prod" the same as "who can merge a PR".
+- **Prod is gated by the `production` GitHub Environment:** the promote job can't run until a required reviewer approves it. Only `main` can deploy to it.
+- Only two jobs can write to the repo, each with a short-lived `GITHUB_TOKEN`, and only after CI passed (dev) or after approval (prod).
+- **Known gap:** `main` doesn't require PRs, because a PR-only rule would also block CI's deploy commits, and `GITHUB_TOKEN` can't be exempted. In a team I'd move the write-back to a GitHub App that can bypass a PR-only ruleset, require 1+ approvals on PRs, and restrict who can approve `production`.
 
 ### Argo CD
 | Control | Why |
@@ -156,8 +150,9 @@ This makes "who can deploy to prod" the same as "who can merge a PR".
 
 - **Kustomize over Helm.** One app, two environments that differ by a namespace, a replica count and a digest. Plain YAML plus small overlays is easier to review than templates. Helm pays off when packaging an app for many consumers.
 - **GHCR instead of a local registry.** It's free, already authenticated by GitHub Actions and reachable from kind without extra setup.
-- **Auto-sync in prod.** The gate is the reviewed PR, not a button in Argo CD. Auto-sync with self-heal also guarantees the cluster always matches Git.
-- **No bot writes to Git.** Deploying to dev is a manual one-line PR rather than an automatic commit from CI. Automating it would need a credential that can bypass branch protection (a deploy key or GitHub App) or an extra component (Argo CD Image Updater). For one app, a human PR is simpler and keeps one rule for everyone. It's the first thing I'd automate as the team grows.
+- **Auto-sync in prod.** The gate is the approval before the commit, not a Sync button in Argo CD. Auto-sync with self-heal also guarantees the cluster always matches Git.
+- **CD in GitHub Actions, not an extra tool.** Dev updates automatically; prod is one approved click. Argo CD Image Updater or Kargo could do this, but they add components to install and secure. A few lines of workflow with the built-in token are easier to review.
+- **Folders per environment, not branches.** Promotion copies two lines between `environments/dev` and `environments/prod` on one branch. Environment branches drift apart and merges carry unrelated changes.
 - **Single cluster, two namespaces.** Enough to show promotion locally. In real production, prod would be a separate cluster with its own Argo CD or a separate AppProject and RBAC.
 
 Not implemented yet, in the order I would add them:
