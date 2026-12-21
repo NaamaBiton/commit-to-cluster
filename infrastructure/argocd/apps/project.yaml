@@ -1,0 +1,40 @@
+# AppProject = the security boundary for the application's Argo CD Apps.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: commit-to-cluster
+  namespace: argocd
+  annotations:
+    # Created before the Applications that reference it (wave 0)
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  description: commit-to-cluster application (dev + prod)
+
+  # Only this repo can be a source of truth
+  sourceRepos:
+    - https://github.com/NaamaBiton/commit-to-cluster.git
+
+  # Only these namespaces on the local cluster
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: dev
+    - server: https://kubernetes.default.svc
+      namespace: prod
+
+  # Cluster-scoped: only Namespace (needed for CreateNamespace=true).
+  # No ClusterRoles, CRDs, webhooks, etc.
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+
+  # Namespaced: only the kinds the app actually uses.
+  # No Roles/RoleBindings or Secrets.
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: networking.k8s.io
+      kind: NetworkPolicy

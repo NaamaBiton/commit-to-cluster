@@ -1,0 +1,15 @@
+# Only inbound traffic on port 8000 is allowed; all outbound traffic is blocked.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: commit-to-cluster
+spec:
+  podSelector:
+    matchLabels:
+      app: commit-to-cluster
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: 8000
