@@ -10,8 +10,9 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/naamabiton/commit-to-cluster   
-  TRIVY_VERSION: 0.77.0
+  IMAGE: ghcr.io/naamabiton/commit-to-cluster
+  # Pinned by digest (the tag is only for readability): a moved tag can't change what runs
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
   SHA: ${{ github.event.workflow_run.head_sha }}
 
 jobs:
@@ -22,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write             
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,15 +37,27 @@ jobs:
       - name: Trivy scan (fail on fixable HIGH/CRITICAL)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            "aquasec/trivy:${TRIVY_VERSION}" image \
+            "${TRIVY_IMAGE}" image \
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
             "${IMAGE}:sha-${SHA}"
 
       - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "${TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
 
+      # The summary shows the exact line to paste into an overlay to deploy this image
       - name: Push image
         run: |
           docker push "${IMAGE}:sha-${SHA}"
-          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:sha-${SHA}")
-          echo "Pushed: \`${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+          REPO_DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:sha-${SHA}")
+          {
+            echo "Pushed: \`${REPO_DIGEST}\`"
+            echo
+            echo "To deploy, put these lines in \`kustomize/overlays/<env>/kustomization.yaml\`:"
+            echo '```'
+            echo "    newTag: sha-${SHA}"
+            echo "    digest: ${REPO_DIGEST#*@}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

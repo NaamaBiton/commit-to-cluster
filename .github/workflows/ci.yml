@@ -3,6 +3,9 @@ name: ci
 on:
   push:
     branches: [main]
+    # Only code/pipeline changes on main build a new image.
+    # Manifest-only commits (digest bumps, promotions) don't trigger a rebuild.
+    paths: ["app/**", ".github/workflows/**"]
   pull_request:
     branches: [main]
 
@@ -10,7 +13,8 @@ permissions:
   contents: read
 
 env:
-  GITLEAKS_VERSION: v8.30.1
+  # Pinned by digest (the tag is only for readability): a moved tag can't change what runs
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
   PIP_AUDIT_VERSION: 2.10.1
 
 jobs:
@@ -26,7 +30,7 @@ jobs:
       - name: Gitleaks
         run: |
           docker run --rm -v "$PWD:/repo:ro" \
-            "ghcr.io/gitleaks/gitleaks:${GITLEAKS_VERSION}" \
+            "${GITLEAKS_IMAGE}" \
             git /repo --no-banner --redact -v
 
   # ---- Gate 2: pip-audit code works, dependencies have no known vulnerabilities ----
