@@ -19,7 +19,7 @@ How a developer's commit becomes a running container in production, and why each
 | Path | What it is |
 |---|---|
 | `app/` | FastAPI app (`/`, `/health`), tests, Dockerfile |
-| `.github/workflows/ci.yml` | Checks on every PR and push: secret scan, tests, dependency audit |
+| `.github/workflows/ci.yml` | Checks on every PR, and on pushes to `main` that change code or workflows: secret scan, tests, dependency audit |
 | `.github/workflows/build-and-push.yml` | Runs only after CI passes on `main`: builds, scans, pushes the image, deploys it to dev |
 | `.github/workflows/promote.yml` | Started by hand, needs approval: promotes dev's image to prod |
 | `infrastructure/bootstrap/` | Creates the kind cluster and installs Argo CD (the only manual `kubectl apply`) |
@@ -30,6 +30,8 @@ How a developer's commit becomes a running container in production, and why each
 ## Running it
 
 Prerequisites: `docker`, `kind`, `kubectl`.
+
+One-time GitHub setup: create the **`production`** environment (Settings → Environments) with yourself as **required reviewer** and deployment branches limited to `main`. The promote workflow waits for this approval.
 
 ```bash
 ./infrastructure/bootstrap/bootstrap.sh
@@ -49,6 +51,8 @@ kubectl -n argocd port-forward svc/argocd-server 8080:443      # https://localho
 # The app
 kubectl -n dev port-forward svc/commit-to-cluster 8000:80     # curl localhost:8000/health
 ```
+
+Argo CD checks Git about every 3 minutes. To pick up a commit immediately, click **Refresh** on the app in the UI.
 
 To see exactly what Argo CD applies to an environment:
 
@@ -92,11 +96,12 @@ kubectl -n prod get deploy commit-to-cluster -w      # goes back to 2 within sec
 
 ```bash
 git pull
-git revert <prod: promote … commit>
+git log --oneline -- kustomize/environments/prod    # find the "prod: promote sha-…" commit
+git revert <that commit> --no-edit
 git push
 ```
 
-Argo CD redeploys the previous digest. Helm-style or `kubectl rollout undo` rollbacks would be overwritten by self-heal. Git is the single source of truth, so the rollback goes through Git and is recorded like any other change.
+Argo CD redeploys the previous digest to prod; dev is untouched. The revert only changes a manifest, so nothing is rebuilt. When the fix is ready, it flows through dev and is promoted again as usual. Helm-style or `kubectl rollout undo` rollbacks would be overwritten by self-heal. Git is the single source of truth, so the rollback goes through Git and is recorded like any other change.
 
 ## Security controls along the path
 
@@ -104,11 +109,11 @@ Argo CD redeploys the previous digest. Helm-style or `kubectl rollout undo` roll
 | Control | Why |
 |---|---|
 | gitleaks over the **full Git history** | A secret deleted in a later commit is still leaked |
-| pytest + pip-audit on every PR | Broken code or dependencies with known CVEs never reach `main` |
+| pytest + pip-audit on every PR and code push | A commit that fails tests or has dependencies with known CVEs is never built or deployed |
 | Actions pinned by **commit SHA** | A tag can be moved to malicious code; a SHA can't |
 | Scanner images (gitleaks, Trivy) pinned by **digest** | Same reason. Security tools run with access to the code and the Docker socket, and scanners themselves have been supply-chain targets. |
-| `permissions: contents: read` by default | The workflow token can't modify the repo |
-| `persist-credentials: false` | The token isn't left in `.git/config` for later steps to read |
+| `permissions: contents: read` by default | The workflow token can't modify the repo. Only `deploy-dev` and `promote` get `contents: write`, and only for that job. |
+| `persist-credentials: false` in the jobs that don't push | The token isn't left in `.git/config` for later steps to read. The two writer jobs keep it because they push, and they run only our own `sed` + `git` commands. |
 | CI and build are **separate workflows** | PR code runs without registry credentials. Only a successful push to `main` gets `packages: write`. |
 
 ### Build and image
@@ -148,7 +153,7 @@ The repo is the control plane.
 
 ## Deliberate choices and what I left out
 
-- **Kustomize over Helm.** One app, two environments that differ by a namespace, a replica count and a digest. Plain YAML plus small overlays is easier to review than templates. Helm pays off when packaging an app for many consumers.
+- **Kustomize over Helm.** One app, two environments that differ by a namespace, a replica count and a digest. Plain YAML plus a small folder per environment is easier to review than templates. Helm pays off when packaging an app for many consumers.
 - **GHCR instead of a local registry.** It's free, already authenticated by GitHub Actions and reachable from kind without extra setup.
 - **Auto-sync in prod.** The gate is the approval before the commit, not a Sync button in Argo CD. Auto-sync with self-heal also guarantees the cluster always matches Git.
 - **CD in GitHub Actions, not an extra tool.** Dev updates automatically; prod is one approved click. Argo CD Image Updater or Kargo could do this, but they add components to install and secure. A few lines of workflow with the built-in token are easier to review.
@@ -160,4 +165,6 @@ Not implemented yet, in the order I would add them:
 1. **Image signing and verification:** cosign keyless signing in CI (GitHub OIDC) plus a Kyverno `verifyImages` policy, so the cluster only runs images this pipeline built. This is the strongest answer to "why can the process be trusted".
 2. **SBOM and provenance** attestations attached to the image.
 3. Lock transitive Python dependencies with hashes (`pip-compile --generate-hashes`).
-4. Argo CD hardening: SSO and RBAC instead of the initial admin password, and locking down the `default` AppProject used by the root app.
+4. **PR-only `main`:** move the CI write-back to a GitHub App that can bypass a PR-only ruleset, then require reviewed PRs for every human change.
+5. **Smoke test before promotion:** a check against dev that must pass before the promote job can run.
+6. Argo CD hardening: SSO and RBAC instead of the initial admin password, and locking down the `default` AppProject used by the root app.
