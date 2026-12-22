@@ -1,7 +1,7 @@
 name: promote to prod
 
 # Started by hand from the Actions tab ("Run workflow").
-# Copies the exact image running in dev (tag + digest) to prod. Nothing is rebuilt.
+# Copies the exact image running in dev (tag + digest) to prod. 
 on:
   workflow_dispatch:
 
@@ -11,8 +11,6 @@ permissions:
 jobs:
   promote:
     runs-on: ubuntu-latest
-    # The "production" environment has a required reviewer:
-    # the job waits here until someone approves the promotion.
     environment: production
     concurrency: gitops-write         # never two writers to main at once
     permissions:
@@ -36,14 +34,9 @@ jobs:
         with:
           cosign-release: v3.1.7
       - name: Verify signature
-        env:
-          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/build-and-push.yml@refs/heads/main
         run: |
-          cosign verify "${IMAGE}@${DIGEST}" \
-            --certificate-identity "${IDENTITY}" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            > /dev/null
-          echo "Signature OK: signed by build-and-push.yml on main"
+          cosign verify --key cosign.pub "${IMAGE}@${DIGEST}" > /dev/null
+          echo "Signature OK: signed with our cosign key"
 
       - name: Copy dev's image to prod
         run: |

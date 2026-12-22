@@ -1,8 +1,5 @@
 name: lint
 
-# Checks the YAML we write by hand: manifests, Argo CD apps, workflows.
-# Separate from ci.yml on purpose: ci.yml triggers a build, and a manifest
-# change must not rebuild the image and redeploy dev.
 on:
   push:
     branches: [main]

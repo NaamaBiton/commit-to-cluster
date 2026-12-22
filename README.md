@@ -34,6 +34,16 @@ Prerequisites: `docker`, `kind`, `kubectl`.
 
 One-time GitHub setup: create the **`production`** environment (Settings → Environments) with yourself as **required reviewer** and deployment branches limited to `main`. The promote workflow waits for this approval.
 
+One-time signing key setup (the private key never goes into the repo):
+
+```bash
+cosign generate-key-pair                          # asks for a password → cosign.key + cosign.pub
+gh secret set COSIGN_PRIVATE_KEY < cosign.key
+gh secret set COSIGN_PASSWORD                     # same password
+git add cosign.pub                                # public key: committed, used to verify
+# then delete cosign.key, or keep it offline (it's in .gitignore)
+```
+
 ```bash
 ./infrastructure/bootstrap/bootstrap.sh
 ```
@@ -66,7 +76,7 @@ kubectl kustomize kustomize/environments/prod
 1. A developer pushes (or merges a PR) to `main`. `ci.yml` runs gitleaks, pytest and pip-audit. All must pass.
 2. Only if CI succeeds, `build-and-push.yml` builds the image, scans it with Trivy, pushes it to GHCR as `sha-<short commit>` and signs it with cosign.
 3. **Dev, automatic:** the `deploy-dev` job writes the new tag and digest to `kustomize/environments/dev/kustomization.yaml` and commits `dev: deploy sha-<commit>` to `main`. Argo CD deploys it.
-4. **Prod, with approval:** once dev looks good, run **Actions → "promote to prod" → Run workflow**. The job waits for approval on the `production` GitHub Environment. After **Approve**, it checks dev's image is signed by our own build workflow, then copies dev's exact tag and digest into `kustomize/environments/prod/kustomization.yaml` and commits `prod: promote sha-<commit>`. Argo CD deploys it.
+4. **Prod, with approval:** once dev looks good, run **Actions → "promote to prod" → Run workflow**. The job waits for approval on the `production` GitHub Environment. After **Approve**, it checks dev's image is signed with our key (`cosign.pub`), then copies dev's exact tag and digest into `kustomize/environments/prod/kustomization.yaml` and commits `prod: promote sha-<commit>`. Argo CD deploys it.
 
 ```yaml
     newTag: sha-<commit>        # which commit (readable)
@@ -78,7 +88,7 @@ The image becomes `…:sha-<commit>@sha256:<digest>`. When both are present, the
 The artifact tested in dev is byte-for-byte the one that runs in prod: it is never rebuilt, only the pointer in Git moves. Git history (`git log -- kustomize/environments/`) is the audit log of what ran where, and the environment's deployment history shows who approved each promotion.
 
 Details:
-- Both writers use the built-in `GITHUB_TOKEN` (`contents: write` only in those two jobs, expires when the job ends). No stored keys.
+- Both writers use the built-in `GITHUB_TOKEN` (`contents: write` only in those two jobs, expires when the job ends). No stored deploy keys; the only stored secret is the cosign signing key.
 - Commits made with `GITHUB_TOKEN` don't trigger workflows, so a deploy commit never causes a rebuild. CI's `push` trigger is also limited to `app/**` and the workflows.
 - Both jobs share a `concurrency` group, so they never write to `main` at the same time.
 
@@ -126,8 +136,8 @@ Argo CD redeploys the previous digest to prod; dev is untouched. The revert only
 | Runs as **non-root UID 10001** | Works with `runAsNonRoot` and Pod Security `restricted` |
 | Trivy scan **before** push, fails on fixable HIGH/CRITICAL | A vulnerable image never reaches the registry |
 | Image tagged with the commit SHA, deployed by digest | Every running container traces back to an exact commit |
-| **cosign keyless signing** of the digest (GitHub OIDC, `id-token: write` only in the build job) | Proves the image was built by `build-and-push.yml` on `main`, after all the gates. No signing key exists to leak or rotate; the signature is recorded in the public Sigstore transparency log. |
-| **Signature verified before promotion**, pinned to that exact workflow identity | An image pushed to GHCR by any other means, or a digest edited into Git by hand, can't be promoted to prod |
+| **cosign signing** of the digest with our private key (repo secret, read only by the sign step) | Proves the image came out of our build, after all the gates. Anyone with GHCR access can push an image, but not sign it. |
+| **Signature verified before promotion** against `cosign.pub` in the repo | An image pushed to GHCR by any other means, or a digest edited into Git by hand, can't be promoted to prod |
 
 ### Registry
 GHCR, written only by the build workflow's short-lived `GITHUB_TOKEN`. No long-lived registry credentials exist anywhere.
@@ -162,6 +172,7 @@ The repo is the control plane.
 - **Auto-sync in prod.** The gate is the approval before the commit, not a Sync button in Argo CD. Auto-sync with self-heal also guarantees the cluster always matches Git.
 - **CD in GitHub Actions, not an extra tool.** Dev updates automatically; prod is one approved click. Argo CD Image Updater or Kargo could do this, but they add components to install and secure. A few lines of workflow with the built-in token are easier to review.
 - **Folders per environment, not branches.** Promotion copies two lines between `environments/dev` and `environments/prod` on one branch. Environment branches drift apart and merges carry unrelated changes.
+- **cosign with a key pair, not keyless.** The trust anchor is a key we own, and verification works offline with only `cosign.pub`. The cost: the private key is a secret to protect, and if it leaks it must be rotated (new pair, update the secret and `cosign.pub`). Keyless (GitHub OIDC + Sigstore) would remove the key entirely, at the price of relying on Sigstore's public services.
 - **Single cluster, two namespaces.** Enough to show promotion locally. In real production, prod would be a separate cluster with its own Argo CD or a separate AppProject and RBAC.
 
 Not implemented yet, in the order I would add them:

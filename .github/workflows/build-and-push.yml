@@ -11,7 +11,6 @@ permissions:
 
 env:
   IMAGE: ghcr.io/naamabiton/commit-to-cluster
-  # Pinned by digest (the tag is only for readability): a moved tag can't change what runs
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
   SHA: ${{ github.event.workflow_run.head_sha }}
 
@@ -24,7 +23,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write                 # OIDC identity for keyless cosign signing
     outputs:
       tag: ${{ steps.push.outputs.tag }}
       digest: ${{ steps.push.outputs.digest }}
@@ -34,7 +32,6 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
-      # Short commit SHA as the tag: readable. The digest is what pins the image.
       - name: Set image tag
         run: echo "TAG=sha-${SHA::7}" >> "$GITHUB_ENV"
 
@@ -64,16 +61,16 @@ jobs:
           echo "digest=${REPO_DIGEST#*@}" >> "$GITHUB_OUTPUT"
           echo "Pushed: \`${REPO_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
-      # ---- Cosign: sign the pushed image (keyless) ----
-      # No key to store: GitHub gives this job a short-lived OIDC identity
-      # ("build-and-push.yml on main"), and the signature is tied to it.
+      # ---- Cosign: sign the pushed image with our private key ----
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
           cosign-release: v3.1.7
       - name: Sign image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-        run: cosign sign --yes "${IMAGE}@${DIGEST}"   # sign the digest, never a tag
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: cosign sign --yes --key env://COSIGN_PRIVATE_KEY "${IMAGE}@${DIGEST}
 
   # ---- CD to dev: write the new tag + digest to Git, Argo CD deploys it ----
   deploy-dev:
