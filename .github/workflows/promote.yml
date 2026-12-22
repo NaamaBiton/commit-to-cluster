@@ -1,7 +1,7 @@
 name: promote to prod
 
 # Started by hand from the Actions tab ("Run workflow").
-# Copies the exact image running in dev (tag + digest) to prod. 
+# Copies the exact image running in dev (tag + digest) to prod.
 on:
   workflow_dispatch:
 
