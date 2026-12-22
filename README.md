@@ -101,7 +101,28 @@ kubectl -n prod scale deploy/commit-to-cluster --replicas=5
 kubectl -n prod get deploy commit-to-cluster -w      # goes back to 2 within seconds
 ```
 
+The same happens when a security control is deleted:
+
+```bash
+kubectl -n prod delete networkpolicy commit-to-cluster
+kubectl -n prod get networkpolicy -w                 # recreated within seconds (new AGE)
+```
+
 `prune: true` also deletes resources that are removed from Git. The only way to change production is a commit to Git.
+
+**Someone runs their own pod.** This one is stopped before it exists, by Pod Security Admission (`restricted` on `dev` and `prod`), not by Argo CD:
+
+```bash
+kubectl -n prod run test --image=nginx
+```
+
+```
+Error from server (Forbidden): pods "test" is forbidden: violates PodSecurity "restricted:latest":
+allowPrivilegeEscalation != false (...), unrestricted capabilities (...),
+runAsNonRoot != true (...), seccompProfile (...)
+```
+
+Nothing is created: the API server rejects any pod that isn't hardened, whoever sends it.
 
 **Rolling back a bad release.** Revert the promotion commit:
 
