@@ -29,8 +29,6 @@ jobs:
           pip install "yamllint==${YAMLLINT_VERSION}"
           yamllint --strict kustomize infrastructure .github .yamllint
 
-      # Each environment still renders, and the result is valid Kubernetes
-      # (a typo like "replica:" fails here, not in Argo CD)
       - name: kustomize build + kubeconform
         run: |
           for env in dev prod; do

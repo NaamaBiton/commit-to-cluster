@@ -7,8 +7,6 @@ replicas:
   - name: commit-to-cluster
     count: 2
 
-# Updated only by the "promote to prod" workflow (approval required): copies dev's image.
-# newTag = which commit (readable), digest = what actually runs (immutable).
 images:
   - name: commit-to-cluster
     newName: ghcr.io/naamabiton/commit-to-cluster

@@ -3,8 +3,6 @@ namespace: dev
 resources:
   - ../../base
 
-# Updated automatically by CI (build-and-push.yml → deploy-dev) after every build.
-# newTag = which commit (readable), digest = what actually runs (immutable).
 images:
   - name: commit-to-cluster
     newName: ghcr.io/naamabiton/commit-to-cluster
