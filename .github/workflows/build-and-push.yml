@@ -72,6 +72,23 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: cosign sign --yes --key env://COSIGN_PRIVATE_KEY "${IMAGE}@${DIGEST}"
 
+      # ---- SBOM: list everything inside the image (packages + versions) ----
+      - name: Generate SBOM 
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
+            "${TRIVY_IMAGE}" image --format cyclonedx --output /out/sbom.cdx.json \
+            "${IMAGE}:${TAG}"
+
+      # Attach the SBOM to the image digest, signed with our key,
+      - name: Attest SBOM
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          cosign attest --yes --key env://COSIGN_PRIVATE_KEY \
+            --type cyclonedx --predicate sbom.cdx.json "${IMAGE}@${DIGEST}"
+
   # ---- CD to dev: write the new tag + digest to Git, Argo CD deploys it ----
   deploy-dev:
     needs: build-and-push

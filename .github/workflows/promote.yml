@@ -38,6 +38,12 @@ jobs:
           cosign verify --key cosign.pub "${IMAGE}@${DIGEST}" > /dev/null
           echo "Signature OK: signed with our cosign key"
 
+      # Fails unless the image has a signed SBOM attached (made by our build)
+      - name: Verify SBOM attestation
+        run: |
+          cosign verify-attestation --key cosign.pub --type cyclonedx "${IMAGE}@${DIGEST}" > /dev/null
+          echo "SBOM OK: signed CycloneDX SBOM attached"
+
       - name: Copy dev's image to prod
         run: |
           sed -i -E "s|^(    newTag: ).*|\1${TAG}|; s|^(    digest: ).*|\1${DIGEST}|" "$PROD"
