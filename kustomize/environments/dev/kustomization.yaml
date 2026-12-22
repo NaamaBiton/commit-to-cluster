@@ -6,5 +6,5 @@ resources:
 images:
   - name: commit-to-cluster
     newName: ghcr.io/naamabiton/commit-to-cluster
-    newTag: sha-1d82691
-    digest: sha256:c34e514c18dcd82f788ab5b8a7d3e244e4195957550953c09dd8e042126b3681
+    newTag: sha-6957050
+    digest: sha256:96c3a3718721e7b9b72b73fc49262008c4fb5c9b58e08199d33925e79bff0906
