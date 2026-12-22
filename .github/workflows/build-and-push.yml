@@ -73,7 +73,7 @@ jobs:
         run: cosign sign --yes --key env://COSIGN_PRIVATE_KEY "${IMAGE}@${DIGEST}"
 
       # ---- SBOM: list everything inside the image (packages + versions) ----
-      - name: Generate SBOM 
+      - name: Generate SBOM
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" \
             "${TRIVY_IMAGE}" image --format cyclonedx --output /out/sbom.cdx.json \
