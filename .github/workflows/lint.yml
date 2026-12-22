@@ -1,0 +1,43 @@
+name: lint
+
+# Checks the YAML we write by hand: manifests, Argo CD apps, workflows.
+# Separate from ci.yml on purpose: ci.yml triggers a build, and a manifest
+# change must not rebuild the image and redeploy dev.
+on:
+  push:
+    branches: [main]
+    paths: ["kustomize/**", "infrastructure/**", ".github/workflows/**", ".yamllint"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  YAMLLINT_VERSION: 1.38.0
+  # Pinned by digest (the tag is only for readability): a moved tag can't change what runs
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Syntax and formatting (rules in .yamllint)
+      - name: yamllint
+        run: |
+          pip install "yamllint==${YAMLLINT_VERSION}"
+          yamllint --strict kustomize infrastructure .github .yamllint
+
+      # Each environment still renders, and the result is valid Kubernetes
+      # (a typo like "replica:" fails here, not in Argo CD)
+      - name: kustomize build + kubeconform
+        run: |
+          for env in dev prod; do
+            echo "--- ${env}"
+            kubectl kustomize "kustomize/environments/${env}" \
+              | docker run -i --rm "${KUBECONFORM_IMAGE}" -strict -summary -
+          done

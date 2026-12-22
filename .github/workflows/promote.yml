@@ -20,15 +20,33 @@ jobs:
     env:
       DEV: kustomize/environments/dev/kustomization.yaml
       PROD: kustomize/environments/prod/kustomization.yaml
+      IMAGE: ghcr.io/naamabiton/commit-to-cluster
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
 
+      - name: Read dev's image
+        run: |
+          echo "TAG=$(sed -nE 's/^    newTag: (.*)/\1/p' "$DEV")" >> "$GITHUB_ENV"
+          echo "DIGEST=$(sed -nE 's/^    digest: (.*)/\1/p' "$DEV")" >> "$GITHUB_ENV"
+
+      # ---- Cosign: only an image signed by our own build reaches prod ----
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Verify signature
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/build-and-push.yml@refs/heads/main
+        run: |
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity "${IDENTITY}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            > /dev/null
+          echo "Signature OK: signed by build-and-push.yml on main"
+
       - name: Copy dev's image to prod
         run: |
-          TAG=$(sed -nE 's/^    newTag: (.*)/\1/p' "$DEV")
-          DIGEST=$(sed -nE 's/^    digest: (.*)/\1/p' "$DEV")
           sed -i -E "s|^(    newTag: ).*|\1${TAG}|; s|^(    digest: ).*|\1${DIGEST}|" "$PROD"
           git diff --quiet && { echo "prod already runs ${TAG}"; exit 0; }
           git config user.name "github-actions[bot]"

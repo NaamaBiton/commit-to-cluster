@@ -6,10 +6,10 @@ How a developer's commit becomes a running container in production, and why each
  push ─▶ CI (ci.yml) ─▶ build (build-and-push.yml) ─▶ GHCR  image:sha-<commit>@sha256:<digest>
          gitleaks        docker build                       │
          pytest          Trivy scan (gate)                  │ deploy-dev job (automatic)
-         pip-audit       push                               ▼
+         pip-audit       push + cosign sign                 ▼
                                           kustomize/environments/dev ──▶ Argo CD ──▶ namespace dev
                                                             │
-                                    "promote to prod" workflow + ⏸ approval (same digest)
+                       "promote to prod" workflow + ⏸ approval + cosign verify (same digest)
                                                             ▼
                                           kustomize/environments/prod ─▶ Argo CD ──▶ namespace prod
 ```
@@ -20,8 +20,9 @@ How a developer's commit becomes a running container in production, and why each
 |---|---|
 | `app/` | FastAPI app (`/`, `/health`), tests, Dockerfile |
 | `.github/workflows/ci.yml` | Checks on every PR, and on pushes to `main` that change code or workflows: secret scan, tests, dependency audit |
-| `.github/workflows/build-and-push.yml` | Runs only after CI passes on `main`: builds, scans, pushes the image, deploys it to dev |
-| `.github/workflows/promote.yml` | Started by hand, needs approval: promotes dev's image to prod |
+| `.github/workflows/build-and-push.yml` | Runs only after CI passes on `main`: builds, scans, pushes and signs the image, deploys it to dev |
+| `.github/workflows/promote.yml` | Started by hand, needs approval: verifies the signature, promotes dev's image to prod |
+| `.github/workflows/lint.yml` | Checks hand-written YAML: yamllint, `kustomize build` of each environment, kubeconform |
 | `infrastructure/bootstrap/` | Creates the kind cluster and installs Argo CD (the only manual `kubectl apply`) |
 | `infrastructure/argocd/` | Root app (app-of-apps), the AppProject and the dev/prod Applications |
 | `kustomize/base/` | Plain Kubernetes manifests shared by both environments |
@@ -63,9 +64,9 @@ kubectl kustomize kustomize/environments/prod
 ## How a change moves from dev to prod
 
 1. A developer pushes (or merges a PR) to `main`. `ci.yml` runs gitleaks, pytest and pip-audit. All must pass.
-2. Only if CI succeeds, `build-and-push.yml` builds the image, scans it with Trivy and pushes it to GHCR as `sha-<short commit>`.
+2. Only if CI succeeds, `build-and-push.yml` builds the image, scans it with Trivy, pushes it to GHCR as `sha-<short commit>` and signs it with cosign.
 3. **Dev, automatic:** the `deploy-dev` job writes the new tag and digest to `kustomize/environments/dev/kustomization.yaml` and commits `dev: deploy sha-<commit>` to `main`. Argo CD deploys it.
-4. **Prod, with approval:** once dev looks good, run **Actions → "promote to prod" → Run workflow**. The job waits for approval on the `production` GitHub Environment. After **Approve**, it copies dev's exact tag and digest into `kustomize/environments/prod/kustomization.yaml` and commits `prod: promote sha-<commit>`. Argo CD deploys it.
+4. **Prod, with approval:** once dev looks good, run **Actions → "promote to prod" → Run workflow**. The job waits for approval on the `production` GitHub Environment. After **Approve**, it checks dev's image is signed by our own build workflow, then copies dev's exact tag and digest into `kustomize/environments/prod/kustomization.yaml` and commits `prod: promote sha-<commit>`. Argo CD deploys it.
 
 ```yaml
     newTag: sha-<commit>        # which commit (readable)
@@ -114,6 +115,7 @@ Argo CD redeploys the previous digest to prod; dev is untouched. The revert only
 | Scanner images (gitleaks, Trivy) pinned by **digest** | Same reason. Security tools run with access to the code and the Docker socket, and scanners themselves have been supply-chain targets. |
 | `permissions: contents: read` by default | The workflow token can't modify the repo. Only `deploy-dev` and `promote` get `contents: write`, and only for that job. |
 | `persist-credentials: false` in the jobs that don't push | The token isn't left in `.git/config` for later steps to read. The two writer jobs keep it because they push, and they run only our own `sed` + `git` commands. |
+| Manifests and workflows **linted** in a separate `lint.yml` (yamllint, `kustomize build`, kubeconform) | A broken or invalid manifest fails in CI, not in Argo CD. Separate from `ci.yml` so a manifest change never rebuilds the image. |
 | CI and build are **separate workflows** | PR code runs without registry credentials. Only a successful push to `main` gets `packages: write`. |
 
 ### Build and image
@@ -124,6 +126,8 @@ Argo CD redeploys the previous digest to prod; dev is untouched. The revert only
 | Runs as **non-root UID 10001** | Works with `runAsNonRoot` and Pod Security `restricted` |
 | Trivy scan **before** push, fails on fixable HIGH/CRITICAL | A vulnerable image never reaches the registry |
 | Image tagged with the commit SHA, deployed by digest | Every running container traces back to an exact commit |
+| **cosign keyless signing** of the digest (GitHub OIDC, `id-token: write` only in the build job) | Proves the image was built by `build-and-push.yml` on `main`, after all the gates. No signing key exists to leak or rotate; the signature is recorded in the public Sigstore transparency log. |
+| **Signature verified before promotion**, pinned to that exact workflow identity | An image pushed to GHCR by any other means, or a digest edited into Git by hand, can't be promoted to prod |
 
 ### Registry
 GHCR, written only by the build workflow's short-lived `GITHUB_TOKEN`. No long-lived registry credentials exist anywhere.
@@ -162,7 +166,7 @@ The repo is the control plane.
 
 Not implemented yet, in the order I would add them:
 
-1. **Image signing and verification:** cosign keyless signing in CI (GitHub OIDC) plus a Kyverno `verifyImages` policy, so the cluster only runs images this pipeline built. This is the strongest answer to "why can the process be trusted".
+1. **Signature check in the cluster:** signing and the pre-promotion check are done; the next step is a Kyverno `verifyImages` policy (or sigstore policy-controller), so the cluster itself refuses unsigned images, also in dev and also for a digest edited by hand.
 2. **SBOM and provenance** attestations attached to the image.
 3. Lock transitive Python dependencies with hashes (`pip-compile --generate-hashes`).
 4. **PR-only `main`:** move the CI write-back to a GitHub App that can bypass a PR-only ruleset, then require reviewed PRs for every human change.

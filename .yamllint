@@ -1,0 +1,7 @@
+# yamllint config: the default rules, minus the ones that are only style noise here
+extends: default
+rules:
+  line-length: disable            # long image refs and digests
+  document-start: disable         # no "---" required at the top
+  truthy:
+    check-keys: false             # GitHub Actions uses "on:" as a key

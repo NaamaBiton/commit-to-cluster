@@ -24,11 +24,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write                 # OIDC identity for keyless cosign signing
     outputs:
       tag: ${{ steps.push.outputs.tag }}
       digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
@@ -63,6 +64,17 @@ jobs:
           echo "digest=${REPO_DIGEST#*@}" >> "$GITHUB_OUTPUT"
           echo "Pushed: \`${REPO_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
+      # ---- Cosign: sign the pushed image (keyless) ----
+      # No key to store: GitHub gives this job a short-lived OIDC identity
+      # ("build-and-push.yml on main"), and the signature is tied to it.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"   # sign the digest, never a tag
+
   # ---- CD to dev: write the new tag + digest to Git, Argo CD deploys it ----
   deploy-dev:
     needs: build-and-push
@@ -75,7 +87,7 @@ jobs:
       TAG: ${{ needs.build-and-push.outputs.tag }}
       DIGEST: ${{ needs.build-and-push.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
 
