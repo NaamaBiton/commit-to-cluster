@@ -4,7 +4,7 @@ app = FastAPI()
 
 @app.get("/")
 def home():
-    return {"message": "Hello World"}
+    return {"message": "Hello"}
 
 @app.get("/health")
 def health():
